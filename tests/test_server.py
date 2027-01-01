@@ -6,6 +6,7 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
@@ -101,9 +102,21 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 201, account)
         return invitation, member
 
+    def restart_server(self):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=3)
+        handler = type("RestartedHandler", (QuietHandler,), {"data_path": self.database})
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+        self.thread.start()
+        self.base = f"http://127.0.0.1:{self.httpd.server_port}"
+
     def test_owner_setup_is_one_time_and_private_routes_require_session(self):
         status, result = self.request("GET", "/api/status")
         self.assertEqual((status, result["needs_setup"]), (200, True))
+        status, identity = self.request("GET", "/api/me")
+        self.assertEqual((status, identity["authenticated"]), (200, False))
         status, _ = self.request("GET", "/api/tasks")
         self.assertEqual(status, 401)
         owner = self.setup_owner()
@@ -122,6 +135,38 @@ class ApiTests(unittest.TestCase):
         status, identity = self.request("GET", "/api/me", client=owner)
         self.assertEqual(status, 200)
         self.assertEqual(identity["csrf_token"], csrf)
+
+    def test_owner_login_authenticates_and_rotates_session(self):
+        self.setup_owner()
+        client = {}
+        status, response = self.request("POST", "/api/login", {
+            "email": "owner@example.test", "password": "owner-password-123",
+        }, client)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["user"]["role"], "owner")
+        self.assertTrue(client["cookie"])
+        self.assertEqual(self.request("GET", "/api/me", client=client)[1]["authenticated"], True)
+        status, _ = self.request("POST", "/api/login", {
+            "email": "owner@example.test", "password": "wrong-password-123",
+        })
+        self.assertEqual(status, 401)
+
+    def test_expired_and_revoked_sessions_cannot_access_private_data(self):
+        owner = self.setup_owner()
+        token_hash = server.digest(owner["cookie"].split("=", 1)[1])
+        with server.connect(self.database) as db:
+            db.execute("UPDATE sessions SET expires_at='2000-01-01T00:00:00+00:00' WHERE token_hash=?",
+                       (token_hash,))
+        self.assertEqual(self.request("GET", "/api/tasks", client=owner)[0], 401)
+
+        fresh = {}
+        self.assertEqual(self.request("POST", "/api/login", {
+            "email": "owner@example.test", "password": "owner-password-123",
+        }, fresh)[0], 200)
+        sessions = self.request("GET", "/api/sessions", client=fresh)[1]["sessions"]
+        current_hash = next(row["id"] for row in sessions if row["is_current"])
+        self.assertEqual(self.request("DELETE", f"/api/sessions/{current_hash}", client=fresh)[0], 200)
+        self.assertEqual(self.request("GET", "/api/tasks", client=fresh)[0], 401)
 
     def test_invited_accounts_have_isolated_tasks_and_memory(self):
         owner = self.setup_owner()
@@ -143,6 +188,23 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 404)
         self.assertEqual(len(self.request("GET", "/api/tasks", client=owner)[1]["tasks"]), 1)
         self.assertEqual(len(self.request("GET", "/api/memories", client=owner)[1]["memories"]), 1)
+        status, _ = self.request("POST", "/api/invitations/accept", {
+            "email": invitation["email"], "password": "another-member-password-123",
+            "invitation_token": invitation["invitation_token"],
+        })
+        self.assertEqual(status, 400)
+
+    def test_account_ids_in_payload_do_not_change_task_ownership(self):
+        owner = self.setup_owner()
+        _, member = self.invite_member(owner)
+        status, task = self.request("POST", "/api/tasks", {
+            "title": "Member task", "user_id": owner["user_id"], "account_id": owner["user_id"],
+        }, member)
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request("GET", "/api/tasks", client=owner)[1]["tasks"], [])
+        self.assertEqual(self.request("GET", "/api/tasks", client=member)[1]["tasks"][0]["id"], task["id"])
+        self.assertEqual(self.request("PATCH", f"/api/users/{member['user_id']}/role",
+                                      {"role": "owner"}, member)[0], 404)
 
     def test_revoked_and_expired_invitations_cannot_be_accepted(self):
         owner = self.setup_owner()
@@ -203,6 +265,13 @@ class ApiTests(unittest.TestCase):
             __import__("urllib.request").request.urlopen(self.base + "/../../README.md", timeout=3)
         self.assertEqual(raised.exception.code, 404)
 
+    def test_private_file_routes_and_database_paths_are_not_public(self):
+        owner = self.setup_owner()
+        self.assertEqual(self.request("GET", "/data/igris.sqlite3")[0], 404)
+        self.assertEqual(self.request("GET", "/api/files")[0], 401)
+        self.assertEqual(self.request("GET", "/api/files", client=owner)[0], 404)
+        self.assertEqual(self.request("GET", "/api/users", client=owner)[0], 200)
+
     def test_owner_setup_is_rate_limited(self):
         payload = {"email": "owner@example.test", "password": "owner-password-123",
                    "bootstrap_token": "wrong"}
@@ -217,6 +286,87 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(status, 503)
         status, _ = self.request("POST", "/api/chat", {"message": "hello"}, member)
         self.assertEqual(status, 403)
+
+    def test_chat_proxy_uses_authenticated_owner_identity_and_keeps_secret_server_side(self):
+        owner = self.setup_owner()
+        _, member = self.invite_member(owner)
+        captured = {}
+
+        class FakeN8nHandler:
+            def __init__(self, status=200):
+                self.status = status
+
+            def read(self, limit):
+                return json.dumps({"ok": True, "reply": "Private owner reply"}).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        def fake_open(request, timeout):
+            captured["headers"] = dict(request.header_items())
+            captured["body"] = json.loads(request.data)
+            captured["timeout"] = timeout
+            return FakeN8nHandler()
+
+        os.environ["IGRIS_N8N_CHAT_URL"] = "http://127.0.0.1:8001/webhook/igris-chat"
+        os.environ["IGRIS_N8N_API_KEY"] = "server-only-test-key"
+        with patch("server.urllib.request.build_opener") as build_opener:
+            build_opener.return_value.open.side_effect = fake_open
+            status, response = self.request("POST", "/api/chat", {
+                "message": "Hello", "session_id": "attacker-session",
+                "account_id": "attacker-account",
+            }, owner)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["reply"], "Private owner reply")
+        self.assertEqual(captured["body"]["session_id"], owner["user_id"])
+        self.assertNotEqual(captured["body"]["session_id"], "attacker-session")
+        self.assertEqual(captured["headers"]["X-igris-key"], "server-only-test-key")
+        self.assertEqual(captured["timeout"], 90)
+        with patch("server.urllib.request.build_opener") as build_opener:
+            status, _ = self.request("POST", "/api/chat", {
+                "message": "Member request", "account_id": owner["user_id"],
+            }, member)
+        self.assertEqual(status, 403)
+        build_opener.assert_not_called()
+        client_bundle = Path(server.STATIC, "app.js").read_text()
+        self.assertNotIn("server-only-test-key", client_bundle)
+        self.assertNotIn("X-IGRIS-KEY", client_bundle)
+
+    def test_audit_events_are_owner_only_and_cannot_be_written_by_api(self):
+        owner = self.setup_owner()
+        _, member = self.invite_member(owner)
+        self.request("POST", "/api/tasks", {"title": "Audit me"}, owner)
+        status, events = self.request("GET", "/api/audit", client=owner)
+        self.assertEqual(status, 200)
+        self.assertTrue(any(event["action"] == "task_created" for event in events["events"]))
+        self.assertEqual(self.request("GET", "/api/audit", client=member)[0], 404)
+        self.assertEqual(self.request("POST", "/api/audit", {"action": "fake"}, owner)[0], 404)
+
+    def test_database_data_persists_after_server_restart(self):
+        owner = self.setup_owner()
+        self.request("POST", "/api/tasks", {"title": "Persisted task"}, owner)
+        self.request("POST", "/api/memories", {"content": "Persisted memory"}, owner)
+        self.restart_server()
+        self.assertEqual(self.request("GET", "/api/tasks", client=owner)[1]["tasks"][0]["title"],
+                         "Persisted task")
+        self.assertEqual(self.request("GET", "/api/memories", client=owner)[1]["memories"][0]["content"],
+                         "Persisted memory")
+
+    def test_pwa_manifest_icons_and_service_worker_cache_policy(self):
+        manifest = json.loads((Path(server.STATIC) / "manifest.webmanifest").read_text())
+        self.assertEqual(manifest["display"], "standalone")
+        self.assertEqual(manifest["start_url"], "/")
+        self.assertTrue(manifest["icons"])
+        for icon in manifest["icons"]:
+            self.assertTrue((Path(server.STATIC) / icon["src"].lstrip("/")).is_file())
+        worker = (Path(server.STATIC) / "sw.js").read_text()
+        self.assertIn('url.pathname.startsWith("/api/")', worker)
+        self.assertIn('request.mode === "navigate"', worker)
+        self.assertIn('caches.match("/offline.html")', worker)
+        self.assertIn("serviceWorker.register(\"/sw.js\")", (Path(server.STATIC) / "app.js").read_text())
 
     def test_due_dates_require_a_timezone(self):
         owner = self.setup_owner()

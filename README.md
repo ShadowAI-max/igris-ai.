@@ -25,6 +25,21 @@ The old web workflow is retained as a historical export and must not be used as 
 
 No phase should claim a capability as ready until it is implemented and tested. Destructive or external actions require explicit approval. The existing n8n workflow is not modified in this milestone; its shared tables must be migrated before non-owner chat or tools can be enabled.
 
+### Account-aware AI integration gate
+
+The current chat route authenticates the web session, derives the n8n `session_id` from the authenticated owner record, and ignores caller-supplied account/session IDs. It refuses member accounts before contacting n8n. This is an owner-only bridge, not yet account-aware AI: n8n still uses globally shared conversation/task/memory tables and does not receive a cryptographically authenticated IGRIS principal. Do not enable this bridge for invited accounts.
+
+Before multi-user AI is enabled:
+
+1. Define an internal service contract that conveys an authenticated account ID from the backend, never from model output or caller JSON. Keep the n8n credential private and restrict the webhook to trusted backend traffic; authentication of the webhook alone is not account authorization.
+2. Add `user_id` to all conversation, memory, and task rows; apply the trusted principal as a mandatory filter to every read, insert, update, completion, and deletion. Tool schemas must not permit agents to select or override `user_id`.
+3. Backfill existing rows only to the verified owner. Keep unknown/unattributable rows inaccessible until manually reviewed; do not infer ownership from the caller-supplied `session_id`.
+4. Test two-account read/write/delete isolation through the actual webhook, plus revoked-session, role, and tool permission cases. Enable invited-user chat only after those checks pass in the deployed workflow and the backend integration.
+
+## Verification state
+
+The current automated suite exercises HTTP authentication, authorization, account scoping, sessions, invitations, audit visibility, persistence across an HTTP server restart, the owner-only proxy contract, and PWA assets. It does not prove email delivery/verification, push reminders, offline behavior on a physical device, or Android installation. Web Speech API availability depends on the browser and OS; microphone permission and speech quality require manual device testing.
+
 ## Run locally
 
 Requires Python 3.11 or newer. No third-party packages are required.
@@ -56,4 +71,4 @@ The n8n credential must be configured to accept the `X-IGRIS-KEY` header. Use th
 | `IGRIS_N8N_CHAT_URL` | Optional verified n8n chat webhook URL. |
 | `IGRIS_N8N_API_KEY` | Optional server-side n8n header credential. Never expose it to clients. |
 
-This foundation does not yet send invitation email or verify email ownership, recover passwords, provide MFA, schedule reminders, deliver push notifications, implement user-facing projects/files/sharing, or offer non-owner AI chat. The invitation link is returned once to the authenticated owner for secure out-of-band delivery. The browser voice APIs are not enabled until the chat endpoint is configured. Rate limits are process-local and reset when the server restarts; production deployments with multiple app workers need an edge/shared rate limiter. These limitations are intentional and should be closed in later milestones rather than hidden behind nonfunctional controls.
+This foundation does not yet send invitation email or verify email ownership, recover passwords, provide MFA, schedule reminders, deliver push notifications, implement user-facing projects/files/sharing, or offer non-owner AI chat. The invitation link is returned once to the authenticated owner for secure out-of-band delivery. Dictation fills the composer and still requires an explicit send; the speech toggle interrupts speech synthesis but there is no dedicated interrupt button. Rate limits are process-local and reset when the server restarts; production deployments with multiple app workers need an edge/shared rate limiter. These limitations are intentional and should be closed in later milestones rather than hidden behind nonfunctional controls.

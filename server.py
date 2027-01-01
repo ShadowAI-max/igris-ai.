@@ -278,11 +278,10 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_json(200, {"needs_setup": owner is None})
                 return
         if path == "/api/me":
-            result = self.session(require_csrf=False)
-            if not result:
+            user, _ = self.session(require_csrf=False)
+            if not user:
                 self.send_json(200, {"authenticated": False})
                 return
-            user, _ = result
             self.send_json(200, {
                 "authenticated": True,
                 "user": {key: user[key] for key in ("id", "email", "role")},
