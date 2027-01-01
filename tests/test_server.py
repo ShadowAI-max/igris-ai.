@@ -6,10 +6,12 @@ import threading
 import unittest
 from http.server import ThreadingHTTPServer
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import server
+import provider
 
 
 class QuietHandler(server.Handler):
@@ -33,11 +35,19 @@ class ApiTests(unittest.TestCase):
             "IGRIS_N8N_CHAT_URL": os.environ.get("IGRIS_N8N_CHAT_URL"),
             "IGRIS_N8N_API_KEY": os.environ.get("IGRIS_N8N_API_KEY"),
             "IGRIS_COOKIE_SECURE": os.environ.get("IGRIS_COOKIE_SECURE"),
+            "IGRIS_AI_PROVIDER": os.environ.get("IGRIS_AI_PROVIDER"),
+            "IGRIS_AI_API_KEY": os.environ.get("IGRIS_AI_API_KEY"),
+            "IGRIS_AI_API_URL": os.environ.get("IGRIS_AI_API_URL"),
+            "IGRIS_AI_MODEL": os.environ.get("IGRIS_AI_MODEL"),
         }
         os.environ["IGRIS_BOOTSTRAP_TOKEN"] = "test-bootstrap-token"
         os.environ.pop("IGRIS_N8N_CHAT_URL", None)
         os.environ.pop("IGRIS_N8N_API_KEY", None)
         os.environ.pop("IGRIS_COOKIE_SECURE", None)
+        os.environ.pop("IGRIS_AI_PROVIDER", None)
+        os.environ.pop("IGRIS_AI_API_KEY", None)
+        os.environ.pop("IGRIS_AI_API_URL", None)
+        os.environ.pop("IGRIS_AI_MODEL", None)
 
     def tearDown(self):
         self.httpd.shutdown()
@@ -50,7 +60,8 @@ class ApiTests(unittest.TestCase):
             else:
                 os.environ[key] = value
 
-    def request(self, method, path, payload=None, client=None, origin=True, csrf=True):
+    def request(self, method, path, payload=None, client=None, origin=True, csrf=True,
+                accept=None, raw=False):
         headers = {}
         body = None
         if payload is not None:
@@ -62,6 +73,8 @@ class ApiTests(unittest.TestCase):
             headers["Cookie"] = client["cookie"]
         if client and csrf and client.get("csrf"):
             headers["X-CSRF-Token"] = client["csrf"]
+        if accept:
+            headers["Accept"] = accept
         request = __import__("urllib.request").request.Request(
             self.base + path, data=body, headers=headers, method=method,
         )
@@ -69,7 +82,8 @@ class ApiTests(unittest.TestCase):
             response = __import__("urllib.request").request.urlopen(request, timeout=3)
         except __import__("urllib.error").error.HTTPError as error:
             response = error
-        result = json.loads(response.read())
+        body = response.read()
+        result = body.decode() if raw else json.loads(body)
         if client is not None:
             cookie = response.headers.get("Set-Cookie")
             if cookie:
@@ -292,45 +306,31 @@ class ApiTests(unittest.TestCase):
         _, member = self.invite_member(owner)
         captured = {}
 
-        class FakeN8nHandler:
-            def __init__(self, status=200):
-                self.status = status
-
-            def read(self, limit):
-                return json.dumps({"ok": True, "reply": "Private owner reply"}).encode()
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *args):
-                return False
-
-        def fake_open(request, timeout):
-            captured["headers"] = dict(request.header_items())
-            captured["body"] = json.loads(request.data)
+        def fake_stream(config, system, history, message, timeout, account_id=""):
+            captured["headers"] = {"X-IGRIS-KEY": config.api_key}
+            captured["body"] = {"account_id": account_id, "message": message}
             captured["timeout"] = timeout
-            return FakeN8nHandler()
+            return iter(("Private owner reply",)), False
 
         os.environ["IGRIS_N8N_CHAT_URL"] = "http://127.0.0.1:8001/webhook/igris-chat"
         os.environ["IGRIS_N8N_API_KEY"] = "server-only-test-key"
-        with patch("server.urllib.request.build_opener") as build_opener:
-            build_opener.return_value.open.side_effect = fake_open
+        with patch("provider.stream_provider", side_effect=fake_stream):
             status, response = self.request("POST", "/api/chat", {
                 "message": "Hello", "session_id": "attacker-session",
                 "account_id": "attacker-account",
             }, owner)
         self.assertEqual(status, 200)
         self.assertEqual(response["reply"], "Private owner reply")
-        self.assertEqual(captured["body"]["session_id"], owner["user_id"])
-        self.assertNotEqual(captured["body"]["session_id"], "attacker-session")
-        self.assertEqual(captured["headers"]["X-igris-key"], "server-only-test-key")
+        self.assertEqual(captured["body"]["account_id"], owner["user_id"])
+        self.assertNotEqual(captured["body"]["account_id"], "attacker-session")
+        self.assertEqual(captured["headers"]["X-IGRIS-KEY"], "server-only-test-key")
         self.assertEqual(captured["timeout"], 90)
-        with patch("server.urllib.request.build_opener") as build_opener:
+        with patch("provider.stream_provider") as mock_provider:
             status, _ = self.request("POST", "/api/chat", {
                 "message": "Member request", "account_id": owner["user_id"],
             }, member)
         self.assertEqual(status, 403)
-        build_opener.assert_not_called()
+        mock_provider.assert_not_called()
         client_bundle = Path(server.STATIC, "app.js").read_text()
         self.assertNotIn("server-only-test-key", client_bundle)
         self.assertNotIn("X-IGRIS-KEY", client_bundle)
@@ -367,6 +367,171 @@ class ApiTests(unittest.TestCase):
         self.assertIn('request.mode === "navigate"', worker)
         self.assertIn('caches.match("/offline.html")', worker)
         self.assertIn("serviceWorker.register(\"/sw.js\")", (Path(server.STATIC) / "app.js").read_text())
+
+    def test_openai_provider_missing_credentials_is_graceful_and_never_exposes_key(self):
+        owner = self.setup_owner()
+        os.environ["IGRIS_AI_PROVIDER"] = "openai"
+        os.environ.pop("IGRIS_AI_API_KEY", None)
+        os.environ.pop("IGRIS_AI_API_URL", None)
+        status, identity = self.request("GET", "/api/me", client=owner)
+        self.assertEqual(status, 200)
+        self.assertFalse(identity["provider"]["configured"])
+        status, response = self.request("POST", "/api/chat", {"message": "hello"}, owner)
+        self.assertEqual(status, 503)
+        self.assertIn("not configured", response["error"].lower())
+        self.assertEqual(self.request("GET", "/api/conversations", client=owner)[1]["conversations"], [])
+        self.assertNotIn("IGRIS_AI_API_KEY", Path(server.STATIC, "app.js").read_text())
+
+    def test_provider_errors_are_sanitized_and_do_not_create_assistant_replies(self):
+        owner = self.setup_owner()
+        os.environ["IGRIS_AI_PROVIDER"] = "openai"
+        os.environ["IGRIS_AI_API_KEY"] = "server-only-provider-secret"
+        os.environ["IGRIS_AI_API_URL"] = "https://api.example.test/v1/chat/completions"
+        with patch("provider.stream_provider",
+                   side_effect=provider.ProviderError("The model provider returned HTTP 401.")):
+            status, response = self.request("POST", "/api/chat", {"message": "Hello"}, owner)
+        self.assertEqual(status, 502)
+        self.assertIn("HTTP 401", response["error"])
+        self.assertNotIn("server-only-provider-secret", json.dumps(response))
+        conversations = self.request("GET", "/api/conversations", client=owner)[1]["conversations"]
+        messages = self.request("GET", f"/api/conversations/{conversations[0]['id']}",
+                                client=owner)[1]["messages"]
+        self.assertEqual([item["role"] for item in messages], ["user"])
+
+    def test_openai_provider_streams_persists_history_and_retrieves_memory_context(self):
+        owner = self.setup_owner()
+        self.request("POST", "/api/memories", {
+            "content": "The owner prefers concise responses", "source": "explicit",
+        }, owner)
+        self.request("POST", "/api/memories", {
+            "content": "The owner may prefer a different format", "source": "inferred",
+        }, owner)
+        self.request("POST", "/api/tasks", {
+            "title": "Review the IGRIS milestone", "priority": "high",
+        }, owner)
+        os.environ["IGRIS_AI_PROVIDER"] = "openai"
+        os.environ["IGRIS_AI_API_KEY"] = "test-provider-key"
+        os.environ["IGRIS_AI_API_URL"] = "https://api.example.test/v1/chat/completions"
+        os.environ["IGRIS_AI_MODEL"] = "test-model"
+
+        captured = []
+        def fake_stream(config, system, history, message, timeout, account_id=""):
+            captured.append({"system": system, "history": history, "message": message,
+                             "account_id": account_id})
+            return iter(("Concise", " answer")), True
+
+        with patch("provider.stream_provider", side_effect=fake_stream):
+            status, response = self.request("POST", "/api/chat", {"message": "Answer briefly"}, owner)
+            self.assertEqual(status, 200)
+            status, second_response = self.request("POST", "/api/chat", {
+                "message": "Continue", "conversation_id": response["conversation_id"],
+            }, owner)
+        self.assertEqual(status, 200)
+        self.assertEqual(response["reply"], "Concise answer")
+        self.assertEqual(second_response["reply"], "Concise answer")
+        system = captured[0]["system"]
+        self.assertIn("The owner prefers concise responses", system)
+        self.assertIn("Unverified inferred context", system)
+        self.assertIn("Review the IGRIS milestone", system)
+        self.assertEqual(captured[0]["history"], [])
+        self.assertEqual(captured[0]["message"], "Answer briefly")
+        self.assertEqual(captured[1]["history"], [
+            {"role": "user", "content": "Answer briefly"},
+            {"role": "assistant", "content": "Concise answer"},
+        ])
+        self.assertEqual(captured[1]["message"], "Continue")
+        conversations = self.request("GET", "/api/conversations", client=owner)[1]["conversations"]
+        self.assertEqual(len(conversations), 1)
+        messages = self.request("GET", f"/api/conversations/{conversations[0]['id']}", client=owner)[1]["messages"]
+        self.assertEqual([message["role"] for message in messages],
+                         ["user", "assistant", "user", "assistant"])
+
+    def test_configured_openai_provider_streams_over_http_and_persists_only_confirmed_reply(self):
+        owner = self.setup_owner()
+        received = {}
+
+        class FakeProviderHandler(BaseHTTPRequestHandler):
+            def do_POST(self):
+                length = int(self.headers["Content-Length"])
+                received["body"] = json.loads(self.rfile.read(length))
+                received["auth"] = self.headers.get("Authorization")
+                body = (b'data: {"choices":[{"delta":{"content":"Streamed "}}]}\n\n'
+                        b'data: {"choices":[{"delta":{"content":"answer."}}]}\n\n'
+                        b'data: [DONE]\n\n')
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+            def log_message(self, fmt, *args):
+                pass
+
+        upstream = ThreadingHTTPServer(("127.0.0.1", 0), FakeProviderHandler)
+        upstream_thread = threading.Thread(target=upstream.serve_forever, daemon=True)
+        upstream_thread.start()
+        try:
+            os.environ["IGRIS_AI_PROVIDER"] = "openai"
+            os.environ["IGRIS_AI_API_KEY"] = "stream-test-key"
+            os.environ["IGRIS_AI_API_URL"] = f"http://127.0.0.1:{upstream.server_port}/v1/chat/completions"
+            status, body = self.request("POST", "/api/chat", {"message": "Stream this"}, owner,
+                                        accept="text/event-stream", raw=True)
+        finally:
+            upstream.shutdown()
+            upstream.server_close()
+            upstream_thread.join(timeout=3)
+        self.assertEqual(status, 200)
+        self.assertIn('"type": "delta", "text": "Streamed "', body)
+        self.assertIn('"type": "delta", "text": "answer."', body)
+        self.assertIn('"type": "done"', body)
+        self.assertEqual(received["auth"], "Bearer stream-test-key")
+        self.assertEqual(received["body"]["messages"][-1], {"role": "user", "content": "Stream this"})
+        conversations = self.request("GET", "/api/conversations", client=owner)[1]["conversations"]
+        messages = self.request("GET", f"/api/conversations/{conversations[0]['id']}", client=owner)[1]["messages"]
+        self.assertEqual([item["content"] for item in messages], ["Stream this", "Streamed answer."])
+
+    def test_memory_can_be_edited_and_is_not_reclassified_by_member(self):
+        owner = self.setup_owner()
+        _, member = self.invite_member(owner)
+        status, memory = self.request("POST", "/api/memories", {
+            "content": "Original memory",
+        }, owner)
+        self.assertEqual(status, 201)
+        status, _ = self.request("PATCH", f"/api/memories/{memory['id']}", {
+            "content": "Edited memory", "source": "inferred",
+        }, owner)
+        self.assertEqual(status, 200)
+        memories = self.request("GET", "/api/memories", client=owner)[1]["memories"]
+        self.assertEqual(memories[0]["content"], "Edited memory")
+        self.assertEqual(memories[0]["source"], "inferred")
+        self.assertEqual(self.request("PATCH", f"/api/memories/{memory['id']}", {
+            "content": "Member edit",
+        }, member)[0], 404)
+
+    def test_task_edit_and_conversation_rename_delete_are_owner_scoped(self):
+        owner = self.setup_owner()
+        _, member = self.invite_member(owner)
+        status, task = self.request("POST", "/api/tasks", {"title": "Old title", "priority": "normal"}, owner)
+        self.assertEqual(status, 201)
+        status, _ = self.request("PATCH", f"/api/tasks/{task['id']}", {
+            "title": "Edited title", "priority": "high", "status": "open",
+        }, owner)
+        self.assertEqual(status, 200)
+        tasks = self.request("GET", "/api/tasks", client=owner)[1]["tasks"]
+        self.assertEqual(tasks[0]["title"], "Edited title")
+        self.assertEqual(tasks[0]["priority"], "high")
+        self.assertEqual(self.request("PATCH", f"/api/tasks/{task['id']}",
+                                      {"title": "Member edit"}, member)[0], 404)
+
+        conversation_id = "owned-conversation"
+        with server.connect(self.database) as db:
+            db.execute("INSERT INTO conversations(id,user_id,title,created_at) VALUES(?,?,?,?)",
+                       (conversation_id, owner["user_id"], "Original", server.stamp()))
+        self.assertEqual(self.request("PATCH", f"/api/conversations/{conversation_id}",
+                                      {"title": "Renamed"}, owner)[0], 200)
+        self.assertEqual(self.request("DELETE", f"/api/conversations/{conversation_id}",
+                                      client=member)[0], 404)
+        self.assertEqual(self.request("DELETE", f"/api/conversations/{conversation_id}",
+                                      client=owner)[0], 200)
 
     def test_due_dates_require_a_timezone(self):
         owner = self.setup_owner()

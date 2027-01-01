@@ -1,5 +1,5 @@
-const CACHE = "igris-shell-v2";
-const APP_SHELL = ["/", "/styles.css", "/app.js", "/manifest.webmanifest",
+const CACHE = "igris-shell-v3";
+const APP_SHELL = ["/", "/styles.css", "/api.js", "/app.js", "/manifest.webmanifest",
   "/icons/igris-192.png", "/icons/igris-512.png", "/offline.html"];
 
 self.addEventListener("install", (event) => {

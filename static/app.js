@@ -1,6 +1,9 @@
 (() => {
   const $ = (selector) => document.querySelector(selector);
-  const state = { csrf: "", user: null, chatAvailable: false, conversation: null, page: "assistant", voice: false, generation: 0 };
+  const state = {
+    csrf: "", user: null, chatAvailable: false, conversation: null, page: "assistant",
+    voice: true, generation: 0, recognition: null, abortController: null,
+  };
   const auth = $("#auth");
   const app = $("#app");
 
@@ -30,7 +33,10 @@
     state.chatAvailable = false;
     state.conversation = null;
     state.voice = false;
+    state.recognition?.abort();
+    state.abortController?.abort();
     window.speechSynthesis?.cancel();
+    $("#stop-speech").disabled = true;
     resetTranscript();
     ["#task-list", "#memory-list", "#user-list", "#invitation-list",
       "#session-list", "#audit-list", "#conversation-history", "#invite-result"].forEach((selector) => $(selector).replaceChildren());
@@ -58,38 +64,57 @@
     $("#show-invite").hidden = setup || invite;
   }
 
-  function showApp(user, csrf, chatAvailable = false) {
+  function showApp(user, csrf) {
     state.generation += 1;
+    const generation = state.generation;
     state.user = user;
     state.csrf = csrf;
-    state.chatAvailable = chatAvailable;
+    state.chatAvailable = false;
     auth.hidden = true;
     app.hidden = false;
     $("#account-email").textContent = user.email;
     document.querySelectorAll(".owner-only").forEach((node) => { node.hidden = user.role !== "owner"; });
     $("#connection-badge").replaceChildren(document.createElement("span"),
-      document.createTextNode(chatAvailable ? "Secure chat connected" : "Assistant not configured"));
-    $("#connection-badge").classList.toggle("connected", chatAvailable);
-    $("#assistant-status").textContent = chatAvailable
-      ? "Your private assistant is ready."
-      : "This platform is in its secure foundation milestone. AI chat is not configured yet.";
-    $("#chat-form textarea").placeholder = chatAvailable
-      ? "Ask IGRIS anything…"
-      : "Chat becomes available when the owner configures the secure AI integration";
-    $("#chat-form textarea").disabled = !chatAvailable;
-    $("#send-button").disabled = !chatAvailable;
-    $("#mic-button").disabled = !chatAvailable;
-    $("#history-wrap").hidden = !chatAvailable;
+      document.createTextNode("Demo · AI not connected"));
+    $("#connection-badge").classList.remove("connected");
+    $("#assistant-status").textContent = "The interface is ready. AI responses are unavailable until an approved backend adapter is connected.";
+    $("#chat-form textarea").placeholder = "Type a message (demo only; not sent to AI)…";
+    $("#chat-form textarea").disabled = false;
+    $("#send-button").disabled = false;
+    $("#mic-button").disabled = false;
+    $("#history-wrap").hidden = true;
+    $("#voice-status").textContent = "Microphone ready · AI demo mode";
+    $("#voice-toggle").setAttribute("aria-pressed", "true");
+    if (window.IgrisAssistantApi) {
+      window.IgrisAssistantApi.getStatus().then((status) => {
+        if (state.generation !== generation) return;
+        if (status.connected === true && window.IgrisAssistantApi.isConnected()) {
+          state.chatAvailable = true;
+          $("#connection-badge").replaceChildren(document.createElement("span"),
+            document.createTextNode(status.message || "Assistant backend connected"));
+          $("#connection-badge").classList.add("connected");
+          $("#assistant-status").textContent = "AI provider configured. The first request will verify provider connectivity.";
+          $("#composer-footnote").textContent = "Provider requests are sent securely from the IGRIS server.";
+          $("#history-wrap").hidden = false;
+          loadConversationList().catch((error) => notice(error.message, true));
+        } else {
+          $("#assistant-status").textContent = status.message || "AI provider is unavailable.";
+          $("#composer-footnote").textContent = status.message || "AI provider is unavailable.";
+        }
+      }).catch(() => {
+        if (state.generation === generation) $("#voice-status").textContent = "Backend status unavailable · demo mode";
+      });
+    }
     loadWorkspace();
   }
 
   function setCoreState(mode) {
     const core = $("#core-visual");
     if (!core) return;
-    core.classList.remove("listening", "thinking", "speaking", "error");
+    core.classList.remove("listening", "processing", "thinking", "speaking", "error");
     if (mode !== "idle") core.classList.add(mode);
     const labels = {
-      idle: "SYSTEM STANDING BY", listening: "LISTENING", thinking: "THINKING",
+      idle: "SYSTEM STANDING BY", listening: "LISTENING", processing: "PROCESSING", thinking: "PROCESSING",
       speaking: "SPEAKING", error: "ATTENTION REQUIRED",
     };
     $("#core-state").textContent = labels[mode] || labels.idle;
@@ -104,7 +129,6 @@
       $("#memory-count").textContent = memories.memories.length;
       renderTasks(tasks.tasks);
       renderMemories(memories.memories);
-      if (state.chatAvailable) await loadConversationList();
       if (state.user.role === "owner") {
         const [users, invitations, sessions, events] = await Promise.all([
           request("/api/users"), request("/api/invitations"), request("/api/sessions"), request("/api/audit"),
@@ -170,6 +194,22 @@
             await loadWorkspace();
           } catch (error) { notice(error.message, true); }
         }, task.status === "open" ? "Complete" : "Reopen");
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = "Edit";
+      edit.addEventListener("click", async () => {
+        const title = window.prompt("Task title", task.title);
+        if (!title) return;
+        const priority = window.prompt("Priority: low, normal, or high", task.priority);
+        if (!priority || !["low", "normal", "high"].includes(priority)) return;
+        try {
+          await request(`/api/tasks/${encodeURIComponent(task.id)}`, {
+            method: "PATCH", body: JSON.stringify({ title, priority }),
+          });
+          await loadWorkspace();
+        } catch (error) { notice(error.message, true); }
+      });
+      row.insertBefore(edit, row.querySelector("button"));
       const priority = document.createElement("span");
       priority.className = `priority ${task.priority}`;
       priority.textContent = task.priority;
@@ -182,13 +222,30 @@
     const list = $("#memory-list");
     list.replaceChildren();
     if (!memories.length) return emptyList(list, "No memories saved. Add only details you want retained.");
-    memories.forEach((memory) => list.append(dataRow(memory.content,
-      `Saved ${new Date(memory.created_at).toLocaleString()}`, async () => {
+    memories.forEach((memory) => {
+      const row = dataRow(memory.content,
+        `Saved ${new Date(memory.created_at).toLocaleString()} · ${memory.source || "explicit"}`, async () => {
+          try {
+            await request(`/api/memories/${encodeURIComponent(memory.id)}`, { method: "DELETE" });
+            await loadWorkspace();
+          } catch (error) { notice(error.message, true); }
+        }, "Forget");
+      const edit = document.createElement("button");
+      edit.type = "button";
+      edit.textContent = "Edit";
+      edit.addEventListener("click", async () => {
+        const content = window.prompt("Memory", memory.content);
+        if (!content) return;
         try {
-          await request(`/api/memories/${encodeURIComponent(memory.id)}`, { method: "DELETE" });
+          await request(`/api/memories/${encodeURIComponent(memory.id)}`, {
+            method: "PATCH", body: JSON.stringify({ content, source: "explicit" }),
+          });
           await loadWorkspace();
         } catch (error) { notice(error.message, true); }
-      }, "Forget")));
+      });
+      row.insertBefore(edit, row.querySelector("button"));
+      list.append(row);
+    });
   }
 
   function renderUsers(users) {
@@ -256,21 +313,51 @@
   }
 
   async function loadConversationList() {
+    if (!window.IgrisAssistantApi || !window.IgrisAssistantApi.isConnected()) return;
     const generation = state.generation;
-    const data = await request("/api/conversations");
+    const data = await window.IgrisAssistantApi.listConversations();
     if (generation !== state.generation) return;
     const list = $("#conversation-history");
     list.replaceChildren();
     data.conversations.forEach((conversation) => {
+      const item = document.createElement("div");
+      item.className = "history-item-wrap";
+      item.classList.toggle("selected", conversation.id === state.conversation);
       const button = document.createElement("button");
       button.type = "button";
       button.className = "history-item";
       button.textContent = conversation.title;
-      button.classList.toggle("selected", conversation.id === state.conversation);
+      const actions = document.createElement("span");
+      actions.className = "history-actions";
+      const rename = document.createElement("button");
+      rename.type = "button";
+      rename.textContent = "Rename";
+      rename.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        const title = window.prompt("Conversation title", conversation.title);
+        if (!title) return;
+        try {
+          await window.IgrisAssistantApi.renameConversation(conversation.id, title);
+          await loadConversationList();
+        } catch (error) { notice(error.message, true); }
+      });
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.textContent = "Delete";
+      remove.addEventListener("click", async (event) => {
+        event.stopPropagation();
+        if (!window.confirm("Delete this conversation and all of its messages?")) return;
+        try {
+          await window.IgrisAssistantApi.deleteConversation(conversation.id);
+          if (state.conversation === conversation.id) resetTranscript();
+          await loadConversationList();
+        } catch (error) { notice(error.message, true); }
+      });
+      actions.append(rename, remove);
       button.addEventListener("click", async () => {
         const selectedGeneration = state.generation;
         try {
-          const result = await request(`/api/conversations/${encodeURIComponent(conversation.id)}`);
+          const result = await window.IgrisAssistantApi.getConversation(conversation.id);
           if (selectedGeneration !== state.generation) return;
           state.conversation = conversation.id;
           resetTranscript();
@@ -279,7 +366,8 @@
           setPage("assistant");
         } catch (error) { notice(error.message, true); }
       });
-      list.append(button);
+      item.append(button, actions);
+      list.append(item);
     });
   }
 
@@ -292,7 +380,7 @@
     status.id = "assistant-status";
     status.textContent = state.chatAvailable
       ? "Your private assistant is ready."
-      : "This platform is in its secure foundation milestone. AI chat is not configured yet.";
+      : "Demo mode · AI is not connected. Your messages are not sent to an AI service.";
     welcome.append(status);
     $("#transcript").replaceChildren(welcome);
     setCoreState("idle");
@@ -415,33 +503,54 @@
 
   $("#chat-form").addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!state.chatAvailable) return;
     const input = $("#message");
     const message = input.value.trim();
     if (!message) return;
     const generation = state.generation;
     input.value = "";
     addBubble("user", message);
-    const waiting = addBubble("assistant", "Thinking…");
-    setCoreState("thinking");
+    const waiting = addBubble("assistant", "Connecting to IGRIS…");
+    setCoreState("processing");
     $("#send-button").disabled = true;
     try {
-      const data = await request("/api/chat", { method: "POST", body: JSON.stringify({
-        message, conversation_id: state.conversation,
-      }) });
+      state.abortController = new AbortController();
+      const result = await window.IgrisAssistantApi.sendMessage({
+        message,
+        conversationId: state.conversation,
+        language: $("#language").value,
+        signal: state.abortController.signal,
+        onStart: ({ conversationId }) => {
+          if (generation === state.generation) state.conversation = conversationId;
+        },
+        onDelta: (delta) => {
+          if (generation !== state.generation) return;
+          waiting.textContent = waiting.textContent === "Connecting to IGRIS…"
+            ? delta : waiting.textContent + delta;
+          $("#transcript").scrollTop = $("#transcript").scrollHeight;
+        },
+      });
       if (generation !== state.generation) return;
-      state.conversation = data.conversation_id;
-      waiting.textContent = data.reply;
-      if (state.voice) speak(data.reply);
+      if (!result || typeof result.reply !== "string" || !result.reply.trim()) {
+        throw new Error("IGRIS returned an invalid response.");
+      }
+      state.conversation = result.conversationId || state.conversation;
+      waiting.textContent = result.reply;
+      if (state.voice) speak(result.reply);
       else setCoreState("idle");
       await loadConversationList();
     } catch (error) {
       if (generation !== state.generation) return;
       waiting.remove();
-      addBubble("assistant", error.message, "error");
+      const message = error.name === "BackendUnavailableError"
+        ? error.message
+        : error.name === "AbortError" ? "Request stopped." : error.message || "IGRIS could not connect.";
+      addBubble("assistant", message, "error");
+      $("#voice-status").textContent = message;
       setCoreState("error");
-      window.setTimeout(() => setCoreState("idle"), 2200);
-    } finally { $("#send-button").disabled = false; }
+    } finally {
+      state.abortController = null;
+      $("#send-button").disabled = false;
+    }
   });
 
   function speak(text) {
@@ -450,42 +559,101 @@
       return;
     }
     window.speechSynthesis.cancel();
+    $("#stop-speech").disabled = false;
+    $("#voice-status").textContent = "IGRIS is speaking · tap Stop Speaking to interrupt";
     const utterance = new SpeechSynthesisUtterance(text);
     utterance.lang = $("#language").value;
     utterance.rate = 0.96;
     utterance.pitch = 0.92;
     utterance.onstart = () => setCoreState("speaking");
-    utterance.onend = () => setCoreState("idle");
-    utterance.onerror = () => setCoreState("idle");
+    utterance.onend = () => {
+      $("#stop-speech").disabled = true;
+      setCoreState("idle");
+      $("#voice-status").textContent = "Microphone ready";
+    };
+    utterance.onerror = () => {
+      $("#stop-speech").disabled = true;
+      setCoreState("idle");
+      $("#voice-status").textContent = "Speech playback failed · read the transcript";
+    };
     window.speechSynthesis.speak(utterance);
   }
 
   $("#voice-toggle").addEventListener("click", () => {
     state.voice = !state.voice;
     $("#voice-toggle").setAttribute("aria-pressed", String(state.voice));
+    $("#voice-toggle").setAttribute("aria-label", state.voice ? "Spoken replies enabled" : "Spoken replies disabled");
     if (!state.voice) window.speechSynthesis?.cancel();
     notice(state.voice ? "Spoken replies enabled." : "Spoken replies disabled.");
   });
 
+  $("#stop-speech").addEventListener("click", () => {
+    window.speechSynthesis?.cancel();
+    $("#stop-speech").disabled = true;
+    setCoreState("idle");
+    $("#voice-status").textContent = "Speech stopped";
+  });
+
   $("#mic-button").addEventListener("click", () => {
+    if (state.recognition) {
+      state.recognition.stop();
+      state.recognition = null;
+      $("#mic-button").classList.remove("recording");
+      $("#mic-label").textContent = "Tap to speak";
+      $("#voice-status").textContent = "Listening stopped";
+      setCoreState("idle");
+      return;
+    }
     const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!Recognition) return notice("Speech recognition is not available in this browser.", true);
+    if (!Recognition) {
+      $("#voice-status").textContent = "Voice input is unsupported here · type your message below";
+      notice("Speech recognition is not available. Text input remains available.", true);
+      return;
+    }
     const recognition = new Recognition();
+    state.recognition = recognition;
     recognition.lang = $("#language").value;
     recognition.interimResults = false;
     recognition.maxAlternatives = 1;
-    recognition.onstart = () => setCoreState("listening");
+    recognition.onstart = () => {
+      $("#mic-button").classList.add("recording");
+      $("#mic-label").textContent = "Listening · tap to stop";
+      $("#voice-status").textContent = "Listening now · speak clearly";
+      setCoreState("listening");
+    };
     recognition.onresult = (event) => {
       $("#message").value = event.results[0][0].transcript;
       $("#message").focus();
+      $("#chat-form").requestSubmit();
     };
-    recognition.onerror = () => {
+    recognition.onerror = (event) => {
+      state.recognition = null;
+      $("#mic-button").classList.remove("recording");
+      $("#mic-label").textContent = "Tap to speak";
       setCoreState("error");
-      notice("Microphone access failed. Text input is still available.", true);
+      const code = event.error;
+      const message = code === "not-allowed" || code === "service-not-allowed"
+        ? "Microphone permission denied · allow microphone access in browser settings"
+        : code === "audio-capture" ? "No microphone was found · text input remains available"
+          : code === "no-speech" ? "No speech detected · tap the microphone to try again"
+            : code === "network" ? "Speech recognition service is unavailable"
+              : "Microphone unavailable · text input remains available";
+      $("#voice-status").textContent = message;
+      notice(message, true);
     };
-    recognition.onend = () => setCoreState("idle");
-    recognition.start();
-    notice("Listening…");
+    recognition.onend = () => {
+      if (state.recognition === recognition) state.recognition = null;
+      $("#mic-button").classList.remove("recording");
+      $("#mic-label").textContent = "Tap to speak";
+      if ($("#core-state").textContent === "LISTENING") setCoreState("idle");
+    };
+    try {
+      recognition.start();
+    } catch (error) {
+      state.recognition = null;
+      $("#voice-status").textContent = "Microphone could not start · check browser permission";
+      notice("Microphone could not start. Check browser permission.", true);
+    }
   });
 
   window.addEventListener("online", () => { $("#offline-banner").hidden = true; if (state.user) loadWorkspace(); });

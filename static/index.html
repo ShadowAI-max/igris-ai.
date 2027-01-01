@@ -91,12 +91,16 @@
               <div><p class="eyebrow">IGRIS CORE</p><h2>Assistant</h2></div>
               <div class="voice-actions">
                 <button id="voice-toggle" class="icon-button" type="button" title="Toggle spoken replies" aria-label="Toggle spoken replies">◖</button>
-                <button id="mic-button" class="button secondary" type="button"><span>◉</span> Speak</button>
+                <button id="stop-speech" class="icon-button stop-button" type="button" title="Stop IGRIS speaking" aria-label="Stop IGRIS speaking" disabled>■</button>
               </div>
             </div>
             <div class="core-stage">
               <div id="core-visual" class="core-orbit" aria-hidden="true"><div class="core-ring ring-one"></div><div class="core-ring ring-two"></div><div class="core-sphere">I</div></div>
               <p class="eyebrow" id="core-state">SYSTEM STANDING BY</p>
+              <button id="mic-button" class="mic-primary" type="button" aria-describedby="voice-status">
+                <span class="mic-glyph" aria-hidden="true">◉</span><span id="mic-label">Tap to speak</span>
+              </button>
+              <p id="voice-status" class="voice-status" role="status" aria-live="polite">Microphone ready · AI demo mode</p>
             </div>
             <div id="transcript" class="transcript" aria-live="polite">
               <div class="welcome-state">
@@ -107,11 +111,11 @@
               <textarea id="message" rows="1" maxlength="4000" placeholder="Ask IGRIS anything…" aria-label="Message IGRIS"></textarea>
               <button id="send-button" class="send-button" type="submit" aria-label="Send message">↑</button>
             </form>
-            <p class="composer-footnote">AI chat is enabled only when the owner configures the secure server-side integration.</p>
+            <p id="composer-footnote" class="composer-footnote">Demo mode · Messages are not sent to an AI service.</p>
           </section>
           <aside class="right-rail">
             <section class="panel quick-panel">
-              <div class="section-title"><div><p class="eyebrow">AT A GLANCE</p><h2>Workspace</h2></div><span class="live-pill">LIVE</span></div>
+              <div class="section-title"><div><p class="eyebrow">AT A GLANCE</p><h2>Workspace</h2></div><span class="live-pill">PRIVATE</span></div>
               <button class="metric-row" data-page="tasks"><span class="metric-icon purple">◇</span><span class="metric-name">Open tasks</span><strong id="task-count">—</strong><span class="chevron">›</span></button>
               <button class="metric-row" data-page="memory"><span class="metric-icon lavender">⌘</span><span class="metric-name">Saved memories</span><strong id="memory-count">—</strong><span class="chevron">›</span></button>
               <div class="privacy-note"><span>◆</span><p>Your data is isolated to your account. No public sign-up.</p></div>
@@ -164,6 +168,7 @@
     </main>
   </div>
   <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/api.js" defer></script>
   <script src="/app.js" defer></script>
 </body>
 </html>
