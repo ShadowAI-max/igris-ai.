@@ -1,1 +1,59 @@
-# igris-ai.
+# IGRIS private AI platform
+
+IGRIS is being developed as a private, account-isolated personal AI platform. This repository originally contained four n8n workflow exports and no application or server code. The current implementation is the security and application foundation; it is not yet a complete AI operating system.
+
+## Repository audit
+
+The existing workflows are `IGRIS_WEB_APP.json`, `IGRIS_CORE_ORCHESTRATOR.json`, `IGRIS_AI_BRAIN.json`, and `IGRIS_ERROR_HANDLER.json`.
+
+- `IGRIS_WEB_APP.json` serves a single-page chat client. It sends `X-IGRIS-KEY` from the browser directly to the n8n webhook, and hardcodes `session_id: "phone"`.
+- `IGRIS_CORE_ORCHESTRATOR.json` authenticates with an n8n Header Auth credential, loads and saves conversation history by caller-provided session ID, and validates messages up to 4,000 characters. Its shared Data Table is not scoped by account.
+- `IGRIS_AI_BRAIN.json` uses a configured Gemini credential and shared task/memory rows. The workflow itself warns that scheduled reminders, browsing, code execution, and deployments are unavailable.
+- `IGRIS_ERROR_HANDLER.json` redacts some common credential patterns before writing workflow error details to a Data Table.
+- The exports contain credential references and n8n Data Table/workflow IDs, but not the credential values. This repo has no deployment configuration, database migrations, or workflow documentation beyond the exports.
+
+The old web workflow is retained as a historical export and must not be used as the new public application: it exposes the webhook credential in browser code and does not provide account isolation.
+
+## Architecture and milestones
+
+1. **Foundation (in progress):** standalone Python standard-library HTTP server, versioned SQLite schema, one-time owner setup, invitation-only account creation, secure cookie sessions, CSRF checks, process-local rate limits, audit events, and account-scoped tasks/memories/conversations.
+2. **Private platform:** owner administration, invitation delivery/email verification, account suspension/session revocation, project sharing, password recovery, optional MFA, and complete authorization tests.
+3. **Mobile interface:** responsive assistant dashboard, accessible purple visual system, PWA shell, offline fallback, and supported-browser voice.
+4. **Assistant services:** migrate n8n history/tasks/memories to user-scoped storage; enable backend-only chat; add model-provider abstraction, reminders/notifications, and research.
+5. **Agents and integrations:** permissioned registry, coding/research/automation agents, GitHub integration, and controlled change proposals.
+6. **Production readiness:** deployment hardening, operational monitoring, backup/restore, security and cross-account tests, and documented rollback.
+
+No phase should claim a capability as ready until it is implemented and tested. Destructive or external actions require explicit approval. The existing n8n workflow is not modified in this milestone; its shared tables must be migrated before non-owner chat or tools can be enabled.
+
+## Run locally
+
+Requires Python 3.11 or newer. No third-party packages are required.
+
+```sh
+export IGRIS_BOOTSTRAP_TOKEN="$(python3 -c 'import secrets; print(secrets.token_urlsafe(32))')"
+export IGRIS_COOKIE_SECURE=0
+python3 server.py
+```
+
+Open `http://127.0.0.1:8000`. Enter the bootstrap token once to create the first owner. The setup endpoint permanently closes after the first account is created. The session cookie is Secure by default; disable that only for local HTTP development as shown above. For production, terminate TLS at a trusted reverse proxy, keep `IGRIS_COOKIE_SECURE=1`, configure a strong bootstrap token before first startup, and restrict network access to the application. Do not expose the development server directly to the Internet.
+
+The database defaults to `./data/igris.sqlite3`; set `IGRIS_DATABASE` to an absolute path on persistent storage. Back up this database using a consistent SQLite backup procedure.
+
+### Optional n8n owner chat proxy
+
+The backend can call the existing chat webhook only for the owner account, and only when both `IGRIS_N8N_CHAT_URL` and `IGRIS_N8N_API_KEY` are configured. The key stays server-side. The n8n workflow still has shared task/memory tables, so invited accounts are deliberately denied this integration until those workflows have been migrated and tested for tenant isolation. The backend does not claim chat is available when it is not configured.
+
+The n8n credential must be configured to accept the `X-IGRIS-KEY` header. Use the existing deployment's exact webhook URL only after verifying it in the n8n instance. Do not put credentials in the frontend, source control, or logs.
+
+## Configuration and known gaps
+
+| Variable | Purpose |
+| --- | --- |
+| `IGRIS_BOOTSTRAP_TOKEN` | One-time first-owner setup secret; required while no owner exists. |
+| `IGRIS_DATABASE` | SQLite file path; defaults to `./data/igris.sqlite3`. |
+| `IGRIS_HOST` / `IGRIS_PORT` | Bind address and port; defaults to `127.0.0.1:8000`. |
+| `IGRIS_COOKIE_SECURE` | Defaults to `1`; set to `0` only for local HTTP development. |
+| `IGRIS_N8N_CHAT_URL` | Optional verified n8n chat webhook URL. |
+| `IGRIS_N8N_API_KEY` | Optional server-side n8n header credential. Never expose it to clients. |
+
+This foundation does not yet send invitation email or verify email ownership, recover passwords, provide MFA, schedule reminders, deliver push notifications, implement user-facing projects/files/sharing, or offer non-owner AI chat. The invitation link is returned once to the authenticated owner for secure out-of-band delivery. The browser voice APIs are not enabled until the chat endpoint is configured. Rate limits are process-local and reset when the server restarts; production deployments with multiple app workers need an edge/shared rate limiter. These limitations are intentional and should be closed in later milestones rather than hidden behind nonfunctional controls.

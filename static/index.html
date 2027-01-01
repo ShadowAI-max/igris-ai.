@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#090810">
+  <meta name="description" content="Your private AI workspace.">
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icons/igris.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+  <title>IGRIS — Private AI</title>
+</head>
+<body>
+  <div id="auth" class="auth-shell" hidden>
+    <section class="auth-card">
+      <a class="brand" href="/" aria-label="IGRIS home"><span class="brand-mark">I</span><span>IGRIS</span></a>
+      <p class="eyebrow">PRIVATE INTELLIGENCE</p>
+      <h1 id="auth-title">Welcome back.</h1>
+      <p id="auth-copy" class="muted">Sign in to your private workspace.</p>
+      <form id="auth-form" class="stack-form">
+        <label id="bootstrap-wrap" hidden>One-time owner setup token
+          <input id="bootstrap-token" type="password" autocomplete="off">
+        </label>
+        <label id="invite-wrap" hidden>Invitation token
+          <input id="invite-token" type="password" autocomplete="off">
+        </label>
+        <label>Email
+          <input id="email" type="email" autocomplete="email" maxlength="254" required>
+        </label>
+        <label>Password
+          <input id="password" type="password" autocomplete="current-password" minlength="12" maxlength="1024" required>
+        </label>
+        <button id="auth-submit" class="button primary" type="submit">Sign in</button>
+        <p id="auth-error" class="notice error" role="alert" hidden></p>
+      </form>
+      <div class="auth-links">
+        <button id="show-login" class="text-button" type="button" hidden>Sign in</button>
+        <button id="show-invite" class="text-button" type="button" hidden>Accept an invitation</button>
+      </div>
+      <p class="fine-print">Access is invitation-only. There is no public registration.</p>
+    </section>
+  </div>
+
+  <div id="app" class="app-shell" hidden>
+    <aside class="sidebar">
+      <a class="brand" href="#" data-page="assistant"><span class="brand-mark">I</span><span>IGRIS</span></a>
+      <div class="workspace-label">PRIVATE WORKSPACE</div>
+      <nav class="navigation" aria-label="Main navigation">
+        <button class="nav-item active" data-page="assistant"><span class="nav-icon">◉</span>Assistant</button>
+        <button class="nav-item" data-page="tasks"><span class="nav-icon">◇</span>Tasks</button>
+        <button class="nav-item" data-page="memory"><span class="nav-icon">⌘</span>Memory</button>
+        <button class="nav-item owner-only" data-page="control" hidden><span class="nav-icon">⚙</span>Owner control</button>
+      </nav>
+      <div id="history-wrap" class="history-wrap" hidden>
+        <div class="history-heading"><span>RECENT CHATS</span><button id="new-chat" type="button" aria-label="Start a new chat">+</button></div>
+        <div id="conversation-history"></div>
+      </div>
+      <div class="sidebar-bottom">
+        <div class="account-chip"><span class="presence"></span><span id="account-email"></span></div>
+        <button id="logout" class="nav-item logout"><span class="nav-icon">↪</span>Lock workspace</button>
+        <div class="version-label">PRIVATE BY DESIGN <span>·</span> LOCAL FOUNDATION</div>
+      </div>
+    </aside>
+
+    <main class="main-content">
+      <header class="topbar">
+        <button id="menu-toggle" class="icon-button mobile-menu" aria-label="Open navigation">☰</button>
+        <div class="breadcrumb"><span>IGRIS</span><span class="slash">/</span><strong id="page-title">Assistant</strong></div>
+        <div class="topbar-actions">
+          <label class="sr-only" for="language">Voice language</label>
+          <select id="language" class="language-select">
+            <option value="en-US">English</option><option value="ar-DZ">العربية — Darija</option>
+            <option value="fr-FR">Français</option><option value="ja-JP">日本語</option>
+            <option value="es-ES">Español</option><option value="de-DE">Deutsch</option>
+            <option value="zh-CN">中文</option><option value="ko-KR">한국어</option>
+            <option value="ru-RU">Русский</option>
+          </select>
+          <span class="secure-label"><span class="secure-dot"></span>Private session</span>
+        </div>
+      </header>
+
+      <div id="offline-banner" class="offline-banner" hidden>Offline — your account data cannot be loaded until you reconnect.</div>
+      <section id="page-assistant" class="page assistant-page">
+        <div class="assistant-heading">
+          <div><p class="eyebrow">YOUR PRIVATE AI</p><h1>Good to see you.</h1><p class="muted">Your workspace is ready. Choose a task or start a conversation.</p></div>
+          <span id="connection-badge" class="status-badge"><span></span>Checking connection</span>
+        </div>
+        <div class="assistant-layout">
+          <section class="conversation-panel panel">
+            <div class="conversation-top">
+              <div><p class="eyebrow">IGRIS CORE</p><h2>Assistant</h2></div>
+              <div class="voice-actions">
+                <button id="voice-toggle" class="icon-button" type="button" title="Toggle spoken replies" aria-label="Toggle spoken replies">◖</button>
+                <button id="mic-button" class="button secondary" type="button"><span>◉</span> Speak</button>
+              </div>
+            </div>
+            <div class="core-stage">
+              <div id="core-visual" class="core-orbit" aria-hidden="true"><div class="core-ring ring-one"></div><div class="core-ring ring-two"></div><div class="core-sphere">I</div></div>
+              <p class="eyebrow" id="core-state">SYSTEM STANDING BY</p>
+            </div>
+            <div id="transcript" class="transcript" aria-live="polite">
+              <div class="welcome-state">
+                <p class="muted" id="assistant-status">I’ll tell you clearly when a capability is unavailable.</p>
+              </div>
+            </div>
+            <form id="chat-form" class="composer">
+              <textarea id="message" rows="1" maxlength="4000" placeholder="Ask IGRIS anything…" aria-label="Message IGRIS"></textarea>
+              <button id="send-button" class="send-button" type="submit" aria-label="Send message">↑</button>
+            </form>
+            <p class="composer-footnote">AI chat is enabled only when the owner configures the secure server-side integration.</p>
+          </section>
+          <aside class="right-rail">
+            <section class="panel quick-panel">
+              <div class="section-title"><div><p class="eyebrow">AT A GLANCE</p><h2>Workspace</h2></div><span class="live-pill">LIVE</span></div>
+              <button class="metric-row" data-page="tasks"><span class="metric-icon purple">◇</span><span class="metric-name">Open tasks</span><strong id="task-count">—</strong><span class="chevron">›</span></button>
+              <button class="metric-row" data-page="memory"><span class="metric-icon lavender">⌘</span><span class="metric-name">Saved memories</span><strong id="memory-count">—</strong><span class="chevron">›</span></button>
+              <div class="privacy-note"><span>◆</span><p>Your data is isolated to your account. No public sign-up.</p></div>
+            </section>
+            <section class="panel capability-panel">
+              <p class="eyebrow">CAPABILITY STATUS</p><h2>Built in milestones</h2>
+              <div class="capability-row"><span class="capability-indicator ready"></span><span>Private account foundation</span><span class="cap-state">READY</span></div>
+              <div class="capability-row"><span class="capability-indicator ready"></span><span>Tasks &amp; personal memory</span><span class="cap-state">READY</span></div>
+              <div class="capability-row"><span class="capability-indicator pending"></span><span>Research, coding &amp; agents</span><span class="cap-state">PLANNED</span></div>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <section id="page-tasks" class="page content-page" hidden>
+        <div class="page-heading"><div><p class="eyebrow">PERSONAL ASSISTANT</p><h1>Tasks</h1><p class="muted">A private list tied to your account.</p></div></div>
+        <section class="panel list-panel">
+          <form id="task-form" class="inline-form"><label class="sr-only" for="task-title">Task title</label><input id="task-title" maxlength="200" placeholder="What needs to get done?" required><label class="sr-only" for="task-due">Due date</label><input id="task-due" type="datetime-local"><select id="task-priority" aria-label="Priority"><option value="normal">Normal</option><option value="high">High</option><option value="low">Low</option></select><button class="button primary" type="submit">Add task</button></form>
+          <div id="task-list" class="data-list"></div>
+        </section>
+      </section>
+
+      <section id="page-memory" class="page content-page" hidden>
+        <div class="page-heading"><div><p class="eyebrow">PERSONAL CONTEXT</p><h1>Memory</h1><p class="muted">Only save information you explicitly want IGRIS to retain.</p></div></div>
+        <section class="panel list-panel">
+          <form id="memory-form" class="memory-form"><label for="memory-content">Add a memory</label><textarea id="memory-content" rows="3" maxlength="2000" placeholder="A preference, decision, or useful project detail…" required></textarea><button class="button primary" type="submit">Save memory</button></form>
+          <div id="memory-list" class="data-list"></div>
+        </section>
+      </section>
+
+      <section id="page-control" class="page content-page" hidden>
+        <div class="page-heading"><div><p class="eyebrow">OWNER ONLY</p><h1>Owner control</h1><p class="muted">Issue and revoke invitation links. Deliver links only through a trusted channel.</p></div></div>
+        <section class="panel list-panel">
+          <h2>Invite a person</h2>
+          <form id="invite-form" class="inline-form"><label class="sr-only" for="invite-email">Email address</label><input id="invite-email" type="email" maxlength="254" placeholder="person@example.com" required><select id="invite-role" aria-label="Account role"><option value="member">Member</option><option value="admin">Admin</option></select><button class="button primary" type="submit">Create invitation</button></form>
+          <p class="muted small">Invitation links expire after 48 hours. Email delivery and ownership verification are not configured yet.</p>
+          <div id="invite-result" class="notice" hidden></div>
+          <div id="invitation-list" class="data-list"></div>
+        </section>
+        <section class="panel list-panel">
+          <h2>Accounts</h2><div id="user-list" class="data-list"></div>
+        </section>
+        <section class="panel list-panel">
+          <h2>Active sessions</h2><div id="session-list" class="data-list"></div>
+        </section>
+        <section class="panel list-panel">
+          <h2>Recent activity</h2><div id="audit-list" class="data-list"></div>
+        </section>
+      </section>
+    </main>
+  </div>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="/app.js" defer></script>
+</body>
+</html>
