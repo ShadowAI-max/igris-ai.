@@ -6,13 +6,13 @@ IGRIS is being developed as a private, account-isolated personal AI platform. Th
 
 The existing workflows are `IGRIS_WEB_APP.json`, `IGRIS_CORE_ORCHESTRATOR.json`, `IGRIS_AI_BRAIN.json`, and `IGRIS_ERROR_HANDLER.json`.
 
-- `IGRIS_WEB_APP.json` serves a single-page chat client. It sends `X-IGRIS-KEY` from the browser directly to the n8n webhook, and hardcodes `session_id: "phone"`.
+- `IGRIS_WEB_APP.json` serves a single-page chat client. It takes a shared `X-IGRIS-KEY` from the user in the browser and sends it directly to the n8n webhook, and hardcodes `session_id: "phone"`. The export does not contain a literal key, but this browser-to-webhook credential flow is not reused by the new app.
 - `IGRIS_CORE_ORCHESTRATOR.json` authenticates with an n8n Header Auth credential, loads and saves conversation history by caller-provided session ID, and validates messages up to 4,000 characters. Its shared Data Table is not scoped by account.
 - `IGRIS_AI_BRAIN.json` uses a configured Gemini credential and shared task/memory rows. The workflow itself warns that scheduled reminders, browsing, code execution, and deployments are unavailable.
 - `IGRIS_ERROR_HANDLER.json` redacts some common credential patterns before writing workflow error details to a Data Table.
 - The exports contain credential references and n8n Data Table/workflow IDs, but not the credential values. This repo has no deployment configuration, database migrations, or workflow documentation beyond the exports.
 
-The old web workflow is retained as a historical export and must not be used as the new public application: it exposes the webhook credential in browser code and does not provide account isolation.
+The old web workflow is retained as a historical export and must not be used as the new public application: it sends a user-entered shared credential from the browser and does not provide account isolation.
 
 ## Architecture and milestones
 
