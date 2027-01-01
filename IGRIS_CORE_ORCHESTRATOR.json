@@ -1,0 +1,399 @@
+{
+  "name": "IGRIS_CORE_ORCHESTRATOR",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "igris-chat",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "bf919da2-3f03-4bc1-800c-c406094788d4",
+      "name": "IGRIS Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        192
+      ],
+      "webhookId": "0deb9968-915e-4893-bf40-ba0309921c32",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "q4NZUxLkOWdBJY4l",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "m",
+              "name": "message",
+              "value": "={{ String($json.body?.message ?? \"\").trim() }}",
+              "type": "string"
+            },
+            {
+              "id": "s",
+              "name": "session_id",
+              "value": "={{ String($json.body?.session_id ?? \"default\").slice(0, 64) || \"default\" }}",
+              "type": "string"
+            },
+            {
+              "id": "r",
+              "name": "request_id",
+              "value": "={{ $execution.id }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "38e4e9b5-a35d-4652-80c7-0e417d76a945",
+      "name": "Normalize Request",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 1
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.message.length > 0 && $json.message.length <= 4000 }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "caf69413-1ac5-4f44-8a8a-61e855ebb471",
+      "name": "Is Valid",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "get",
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "EecZtRKnSHfwnJJG"
+        },
+        "filters": {
+          "conditions": [
+            {
+              "keyName": "session_id",
+              "keyValue": "={{ $json.session_id }}"
+            }
+          ]
+        },
+        "limit": 8,
+        "orderBy": true
+      },
+      "id": "69384d3a-9dac-42fb-bed1-b5931b448f92",
+      "name": "Get History",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        672,
+        96
+      ],
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = $input.all().map(i => i.json).filter(r => r.user_message).reverse();\nconst history = rows.map(r => `User: ${r.user_message}\\nIGRIS: ${r.reply}`).join('\\n').slice(-6000);\nreturn [{ json: { ...$('Normalize Request').first().json, history } }];"
+      },
+      "id": "53ff229c-8ccc-405f-bb42-f41ac00eb1fb",
+      "name": "Build Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "77q8vDmU6pvwJYkE"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "message": "={{ $json.message }}",
+            "history": "={{ $json.history }}"
+          },
+          "schema": [
+            {
+              "id": "message",
+              "displayName": "message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "history",
+              "displayName": "history",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "d92a239a-c8c3-425d-9fc2-9fe0b1ede48d",
+      "name": "Ask Brain",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.4,
+      "position": [
+        1120,
+        96
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "dataTableId": {
+          "__rl": true,
+          "mode": "id",
+          "value": "EecZtRKnSHfwnJJG"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "session_id": "={{ $('Normalize Request').first().json.session_id }}",
+            "request_id": "={{ $('Normalize Request').first().json.request_id }}",
+            "user_message": "={{ $('Normalize Request').first().json.message.replace(/(AIza[\\w-]{20,}|sk-[\\w-]{16,}|gh[pousr]_\\w{20,}|Bearer\\s+\\S+|(password|passwd|token|secret|api[ _-]?key)\\s*(is|:|=)\\s*\\S+)/gi, '[redacted]') }}",
+            "reply": "={{ String($json.reply ?? '').replace(/(AIza[\\w-]{20,}|sk-[\\w-]{16,}|gh[pousr]_\\w{20,}|Bearer\\s+\\S+|(password|passwd|token|secret|api[ _-]?key)\\s*(is|:|=)\\s*\\S+)/gi, '[redacted]') }}"
+          },
+          "schema": [
+            {
+              "id": "session_id",
+              "displayName": "session_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "request_id",
+              "displayName": "request_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "user_message",
+              "displayName": "user_message",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "reply",
+              "displayName": "reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f4ff1355-b2ce-4a89-9a48-70d3a9770eb8",
+      "name": "Save Turn",
+      "type": "n8n-nodes-base.dataTable",
+      "typeVersion": 1.1,
+      "position": [
+        1344,
+        0
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ ok: true, reply: $('Ask Brain').first().json.reply, session_id: $('Normalize Request').first().json.session_id, request_id: $('Normalize Request').first().json.request_id }) }}",
+        "options": {}
+      },
+      "id": "ef12cbe9-0b7f-492d-94fe-6a7aac9f440a",
+      "name": "Return Reply",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1568,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"ok\": false, \"error\": \"IGRIS could not complete the request. Try again.\" }",
+        "options": {
+          "responseCode": 502
+        }
+      },
+      "id": "e63b51f1-27df-44b1-bc72-b030177b8459",
+      "name": "Return Failure",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        1344,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "{ \"ok\": false, \"error\": \"message must be 1-4000 characters\" }",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "id": "72db1b19-2a3d-4706-b1d7-b04321d48005",
+      "name": "Reject Request",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        704,
+        256
+      ]
+    }
+  ],
+  "connections": {
+    "IGRIS Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Request": {
+      "main": [
+        [
+          {
+            "node": "Is Valid",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Valid": {
+      "main": [
+        [
+          {
+            "node": "Get History",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Reject Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get History": {
+      "main": [
+        [
+          {
+            "node": "Build Context",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Context": {
+      "main": [
+        [
+          {
+            "node": "Ask Brain",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ask Brain": {
+      "main": [
+        [
+          {
+            "node": "Save Turn",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Return Failure",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Save Turn": {
+      "main": [
+        [
+          {
+            "node": "Return Reply",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "errorWorkflow": "5AzdugmMRaqR4Xah",
+    "executionOrder": "v1",
+    "availableInMCP": true,
+    "binaryMode": "separate"
+  },
+  "pinData": {}
+}

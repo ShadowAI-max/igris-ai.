@@ -1,0 +1,68 @@
+{
+  "name": "IGRIS_WEB_APP",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "path": "igris",
+        "responseMode": "responseNode"
+      },
+      "id": "daa389a2-5e66-4dd1-a4db-491844ce329c",
+      "name": "Open Web App",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.3,
+      "position": [
+        0,
+        0
+      ],
+      "webhookId": "e011a800-313a-4192-aedb-46e5108682d5"
+    },
+    {
+      "parameters": {
+        "respondWith": "text",
+        "options": {
+          "responseHeaders": {
+            "entries": [
+              {
+                "name": "Content-Type",
+                "value": "text/html; charset=utf-8"
+              },
+              {
+                "name": "Cache-Control",
+                "value": "no-store"
+              }
+            ]
+          }
+        },
+        "responseBody": "<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>IGRIS</title>\n<meta name=\"viewport\" content=\"width=device-width,initial-scale=1,viewport-fit=cover\">\n<style>\n*{box-sizing:border-box;margin:0}\nhtml,body{height:100%}\nbody{background:#111014;color:#eeecf8;font:16px/1.55 system-ui,sans-serif;display:flex;justify-content:center}\nmain{width:100%;max-width:640px;height:100%;height:100dvh;display:flex;flex-direction:column}\nheader,.bar,form{display:flex;gap:8px;align-items:center;padding:10px 12px}\nheader{border-bottom:2px solid #8f7cff}\nh1{font:600 22px Georgia,serif;letter-spacing:.18em;flex:1}\n#log{flex:1;overflow-y:auto;padding:16px;display:flex;flex-direction:column;gap:14px}\n.m{white-space:pre-wrap;overflow-wrap:anywhere;max-width:88%}\n.you{align-self:flex-end;background:#2c2748;padding:10px 14px;border-radius:16px 16px 2px 16px}\n.ig{border-left:3px solid #8f7cff;padding-left:12px}\n.err{border-left:3px solid #f2c46d;padding-left:12px;color:#f2c46d}\nform{padding-bottom:calc(10px + env(safe-area-inset-bottom))}\ninput,textarea,button,select{font:inherit;color:inherit;border-radius:10px;border:1px solid #474254;background:#1e1c25;padding:9px 11px}\ntextarea,#key{flex:1;min-width:0;resize:none}\nbutton.go{background:#8f7cff;color:#120e28;border:0;font-weight:600}\nbutton:disabled{opacity:.5}\n:focus-visible{outline:2px solid #f2c46d}\n[hidden]{display:none!important}\n</style></head><body><main>\n<header><h1>IGRIS</h1><button id=\"voice\" type=\"button\">Voice off</button><button id=\"out\" type=\"button\" hidden>Lock</button></header>\n<div id=\"log\" aria-live=\"polite\"><div class=\"m ig\">Enter your IGRIS key to begin.</div></div>\n<form id=\"lock\"><input id=\"key\" type=\"password\" autocomplete=\"current-password\" placeholder=\"IGRIS key\" aria-label=\"IGRIS key\" required><button class=\"go\">Unlock</button></form>\n<div class=\"bar\"><select id=\"lang\" aria-label=\"Voice language\"><option value=\"en-US\">English</option><option value=\"ar-DZ\">العربية</option><option value=\"fr-FR\">Français</option><option value=\"ja-JP\">日本語</option></select><button id=\"mic\" type=\"button\">Speak</button><button id=\"stop\" type=\"button\">Stop voice</button></div>\n<form id=\"chat\" hidden><textarea id=\"msg\" rows=\"2\" dir=\"auto\" maxlength=\"4000\" placeholder=\"Message IGRIS\" aria-label=\"Message\"></textarea><button id=\"send\" class=\"go\">Send</button></form>\n</main>\n<script>\nvar key='',voice=false;\nfunction $(i){return document.getElementById(i)}\nfunction add(c,t){var d=document.createElement('div');d.className='m '+c;d.dir='auto';d.textContent=t;$('log').appendChild(d);$('log').scrollTop=$('log').scrollHeight;return d}\nfunction lock(on){$('lock').hidden=!on;$('chat').hidden=on;$('out').hidden=on}\nfunction hush(){if(window.speechSynthesis)speechSynthesis.cancel()}\nfunction say(t){if(!voice||!window.speechSynthesis)return;hush();var u=new SpeechSynthesisUtterance(t),l=$('lang').value;if(/[ぁ-ヿ]/.test(t))l='ja-JP';else if(/[ء-ي]/.test(t))l='ar-DZ';u.lang=l;var v=speechSynthesis.getVoices().find(function(x){return x.lang.replace('_','-').slice(0,2)===l.slice(0,2)});if(v)u.voice=v;u.rate=1;u.pitch=0.9;speechSynthesis.speak(u)}\n$('voice').onclick=function(){voice=!voice;this.textContent=voice?'Voice on':'Voice off';if(voice)say('IGRIS voice ready.');else hush()};\n$('stop').onclick=hush;\n$('mic').onclick=function(){var R=window.SpeechRecognition||window.webkitSpeechRecognition;if(!key){add('err','Unlock first.');return}if(!R){add('err','This browser cannot listen. Use the microphone on your keyboard.');return}hush();var r=new R(),b=this;r.lang=$('lang').value;r.onresult=function(e){$('msg').value=e.results[0][0].transcript;$('chat').requestSubmit()};r.onerror=function(){add('err','Microphone unavailable here. Use the microphone on your keyboard.')};r.onend=function(){b.textContent='Speak'};try{r.start();b.textContent='Listening'}catch(x){r.onerror()}};\n$('lock').onsubmit=function(e){e.preventDefault();key=$('key').value.trim();$('key').value='';lock(false);add('ig','Ready. What do you need?')};\n$('out').onclick=function(){key='';hush();$('log').textContent='';add('ig','Locked. Enter your key to continue.');lock(true)};\n$('chat').onsubmit=async function(e){\ne.preventDefault();\nvar t=$('msg').value.trim();if(!t||$('send').disabled)return;\nadd('you',t);$('msg').value='';$('send').disabled=true;\nvar w=add('ig','Thinking...');\ntry{\nvar r=await fetch('https://shadowmax.app.n8n.cloud/webhook/igris-chat',{method:'POST',headers:{'Content-Type':'application/json','X-IGRIS-KEY':key},body:JSON.stringify({message:t,session_id:'phone'})});\nif(r.status===401||r.status===403){w.remove();add('err','That key was refused. Enter it again.');$('msg').value=t;key='';lock(true)}\nelse{var d=await r.json();if(!d.ok)throw new Error(d.error);w.textContent=d.reply;say(d.reply)}\n}catch(x){w.remove();add('err','No reply. It may still have acted, so ask for your task list before resending.');$('msg').value=t}\n$('send').disabled=false;\n};\n</script></body></html>"
+      },
+      "id": "cb56ee36-7664-4063-842d-19818bb2087a",
+      "name": "Serve Chat Page",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.5,
+      "position": [
+        224,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Open Web App": {
+      "main": [
+        [
+          {
+            "node": "Serve Chat Page",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "errorWorkflow": "5AzdugmMRaqR4Xah",
+    "executionOrder": "v1",
+    "availableInMCP": true
+  },
+  "pinData": {}
+}
